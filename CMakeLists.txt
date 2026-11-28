@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-option(USE_STATIC_MSVC_RUNTIME "Use static MSVC runtime (/MT)" ON)
+option(USE_STATIC_MSVC_RUNTIME "Use static MSVC runtime (/MT)" OFF)
 
 if(USE_STATIC_MSVC_RUNTIME AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -9,14 +9,19 @@ endif()
 project(psflib LANGUAGES C)
 
 option(PSFLIB_SHARED_OBJECT "Use Shared Object" OFF)
-option(PSFLIB_EXTERNAL_ZLIB "Use external zlib" OFF)
-
-set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+option(PSFLIB_EXTERNAL_ZLIB "Use the zlib found by find_package (OFF: download and build a private static zlib)" ON)
 
 if(PSFLIB_EXTERNAL_ZLIB)
-    find_package(ZLIB REQUIRED)
+    find_package(ZLIB REQUIRED GLOBAL)
+    set(_psflib_zlib_target ZLIB::ZLIB)
 else()
+    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
+    set(_psflib_zlib_target ZLIB::ZLIBSTATIC)
+
     include(FetchContent)
 
     FetchContent_Declare(
@@ -26,6 +31,8 @@ else()
     )
     FetchContent_MakeAvailable(zlib)
 endif()
+
+set(PSFLIB_ZLIB_TARGET ${_psflib_zlib_target} CACHE INTERNAL "zlib target used by psflib")
 
 if(PSFLIB_SHARED_OBJECT)
     add_library(psflib OBJECT)
@@ -39,7 +46,7 @@ target_sources(psflib
         src/psflib.c
 )
 
-target_link_libraries(psflib PRIVATE ZLIB::ZLIB)
+target_link_libraries(psflib PRIVATE ${PSFLIB_ZLIB_TARGET})
 
 target_include_directories(psflib
     PUBLIC
