@@ -9,27 +9,38 @@ endif()
 project(psflib LANGUAGES C)
 
 option(PSFLIB_SHARED_OBJECT "Use Shared Object" OFF)
-option(PSFLIB_EXTERNAL_ZLIB "Use the zlib found by find_package (OFF: download and build a private static zlib)" ON)
+option(PSFLIB_EXTERNAL_ZLIB "Use the zlib found by find_package (OFF: download zlib and build it into psflib)" ON)
 
 if(PSFLIB_EXTERNAL_ZLIB)
     find_package(ZLIB REQUIRED GLOBAL)
     set(_psflib_zlib_target ZLIB::ZLIB)
 else()
-    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-    set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-    set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
-    set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
-    set(_psflib_zlib_target ZLIB::ZLIBSTATIC)
-
     include(FetchContent)
 
     FetchContent_Declare(
         zlib
         GIT_REPOSITORY https://github.com/madler/zlib
         GIT_TAG        v1.3.2
+        SOURCE_SUBDIR  do-not-add-zlib-project
     )
     FetchContent_MakeAvailable(zlib)
+
+    # psflib only calls crc32() and uncompress()
+    add_library(psflib_zlib OBJECT
+        "${zlib_SOURCE_DIR}/adler32.c"
+        "${zlib_SOURCE_DIR}/crc32.c"
+        "${zlib_SOURCE_DIR}/inffast.c"
+        "${zlib_SOURCE_DIR}/inflate.c"
+        "${zlib_SOURCE_DIR}/inftrees.c"
+        "${zlib_SOURCE_DIR}/uncompr.c"
+        "${zlib_SOURCE_DIR}/zutil.c"
+    )
+    target_include_directories(psflib_zlib SYSTEM BEFORE PUBLIC "${zlib_SOURCE_DIR}")
+    target_compile_definitions(psflib_zlib PUBLIC Z_PREFIX)
+    if(MSVC)
+        target_compile_definitions(psflib_zlib PRIVATE _CRT_SECURE_NO_DEPRECATE _CRT_NONSTDC_NO_DEPRECATE)
+    endif()
+    set(_psflib_zlib_target psflib_zlib)
 endif()
 
 set(PSFLIB_ZLIB_TARGET ${_psflib_zlib_target} CACHE INTERNAL "zlib target used by psflib")
@@ -51,9 +62,6 @@ target_link_libraries(psflib PRIVATE ${PSFLIB_ZLIB_TARGET})
 target_include_directories(psflib
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE
-        ${zlib_SOURCE_DIR}
-        ${zlib_BINARY_DIR}
 )
 
 target_compile_definitions(psflib
