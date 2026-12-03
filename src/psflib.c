@@ -74,6 +74,8 @@ const char * strrpbrk(const char * s, const char * accept)
 
 enum { max_recursion_depth = 10 };
 
+#define MAX_EXE_DECOMPRESSED_SIZE (64UL * 1024 * 1024)
+
 typedef struct psf_load_state
 {
 	int                        depth;
@@ -498,9 +500,9 @@ static int psf_load_internal(psf_load_state * state, const char * file_name)
 		goto error_close_file;
 	}
 
-	reserved_size = header_buffer[4] | (header_buffer[5] << 8) | (header_buffer[6] << 16) | (header_buffer[7] << 24);
-	exe_compressed_size = header_buffer[8] | (header_buffer[9] << 8) | (header_buffer[10] << 16) | (header_buffer[11] << 24);
-	exe_crc32 = header_buffer[12] | (header_buffer[13] << 8) | (header_buffer[14] << 16) | (header_buffer[15] << 24);
+	reserved_size = header_buffer[4] | (header_buffer[5] << 8) | (header_buffer[6] << 16) | ((uint32_t)header_buffer[7] << 24);
+	exe_compressed_size = header_buffer[8] | (header_buffer[9] << 8) | (header_buffer[10] << 16) | ((uint32_t)header_buffer[11] << 24);
+	exe_crc32 = header_buffer[12] | (header_buffer[13] << 8) | (header_buffer[14] << 16) | ((uint32_t)header_buffer[15] << 24);
 
 	if (state->file_callbacks->fseek(file, 0, SEEK_END))
 	{
@@ -516,7 +518,13 @@ static int psf_load_internal(psf_load_state * state, const char * file_name)
 		goto error_close_file;
 	}
 
-	if ((unsigned long)file_size >= 16 + reserved_size + exe_compressed_size + 5)
+	if ((uint64_t)16 + reserved_size + exe_compressed_size > (uint64_t)file_size)
+	{
+		psf_status(state, "Header sizes exceed the file size.\n", 1);
+		goto error_close_file;
+	}
+
+	if ((uint64_t)file_size >= (uint64_t)16 + reserved_size + exe_compressed_size + 5)
 	{
 		psf_status(state, "Tag detected, attempting to read it.\n", 1);
 
@@ -633,7 +641,8 @@ static int psf_load_internal(psf_load_state * state, const char * file_name)
 			goto error_free_tags;
 		}
 
-		exe_decompressed_size = try_exe_decompressed_size = exe_compressed_size * 3;
+		exe_decompressed_size = try_exe_decompressed_size =
+			(uint64_t)exe_compressed_size * 3 > MAX_EXE_DECOMPRESSED_SIZE ? MAX_EXE_DECOMPRESSED_SIZE : (uLong)exe_compressed_size * 3;
 		exe_decompressed_buffer = (uint8_t *)malloc(exe_decompressed_size);
 		if (!exe_decompressed_buffer)
 		{
@@ -651,10 +660,18 @@ static int psf_load_internal(psf_load_state * state, const char * file_name)
 				goto error_free_tags;
 			}
 
+			if (try_exe_decompressed_size >= MAX_EXE_DECOMPRESSED_SIZE)
+			{
+				psf_status(state, "Decompressed exe section too large.\n", 1);
+				goto error_free_tags;
+			}
+
 			if (try_exe_decompressed_size < 1 * 1024 * 1024)
 				try_exe_decompressed_size += 1 * 1024 * 1024;
 			else
 				try_exe_decompressed_size += try_exe_decompressed_size;
+			if (try_exe_decompressed_size > MAX_EXE_DECOMPRESSED_SIZE)
+				try_exe_decompressed_size = MAX_EXE_DECOMPRESSED_SIZE;
 
 			exe_decompressed_size = try_exe_decompressed_size;
 

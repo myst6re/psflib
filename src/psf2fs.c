@@ -25,6 +25,7 @@ THE SOFTWARE.
 #include "psflib/psf2fs.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -33,6 +34,7 @@ THE SOFTWARE.
 /////////////////////////////////////////////////////////////////////////////
 
 #define MYMAXPATH (1024)
+#define MAX_DIR_DEPTH (32)
 
 struct SOURCE_FILE {
   uint8_t * reserved_data;
@@ -80,6 +82,7 @@ static void dir_cleanup_free(struct DIR_ENTRY *dir) {
   while(dir) {
     struct DIR_ENTRY *next = dir->next;
     if(dir->subdir) dir_cleanup_free(dir->subdir);
+    if(dir->offset_table) free( dir->offset_table );
     free( dir );
     dir = next;
   }
@@ -131,7 +134,7 @@ static int __memicmp(const char * a, const char * b, int length)
 {
   int o, p;
   for (o = 0; o < length; o++) {
-    p = tolower(a[o]) - tolower(b[o]);
+    p = tolower((unsigned char)a[o]) - tolower((unsigned char)b[o]);
     if (p) return p;
   }
   return 0;
@@ -161,11 +164,13 @@ static struct DIR_ENTRY *finddirentry(
 static struct DIR_ENTRY *makearchivedir(
   struct PSF2FS *fs,
   int offset,
-  struct SOURCE_FILE *source
+  struct SOURCE_FILE *source,
+  int depth
 ) {
   struct DIR_ENTRY *dir = NULL;
   const uint8_t *file = source->reserved_data;
   int n, num;
+  if(depth > MAX_DIR_DEPTH) goto corrupt;
   if(offset < 0) goto corrupt;
   if(offset >= source->reserved_size) { goto corrupt; }
   if((offset + 4) > source->reserved_size) { goto corrupt; }
@@ -197,7 +202,7 @@ static struct DIR_ENTRY *makearchivedir(
     }
     // if this new entry describes a subdirectory:
     if(u == 0 && b == 0 && o != 0) {
-      dir->subdir = makearchivedir(fs, o, source);
+      dir->subdir = makearchivedir(fs, o, source, depth + 1);
       if(fs->adderror) goto error;
 //      if(!dir->subdir) goto error;
     // if this new entry describes a zero-length file:
@@ -206,24 +211,31 @@ static struct DIR_ENTRY *makearchivedir(
     // if this new entry describes a real source file:
     } else {
       int i;
-      int blocks = (u + (b-1)) / b;
-      int dataofs = o + 4 * blocks;
+      // u, b > 0 here. 64-bit arithmetic: u + b - 1 can overflow an int.
+      const int64_t blocks64 = ((int64_t)u + (int64_t)b - 1) / (int64_t)b;
+      int blocks;
+      int64_t dataofs;
+      // the table of compressed block sizes (4 bytes each) must fit
+      if(blocks64 < 1 || blocks64 > ((int64_t)source->reserved_size - o) / 4) { goto corrupt; }
+      blocks = (int)blocks64;
+      dataofs = (int64_t)o + 4 * blocks64;
       if(dataofs >= source->reserved_size) { goto corrupt; }
       // record the info
       dir->length = u;
       dir->block_size = b;
       dir->source = source;
-      dir->offset_table = (int *) malloc( ( blocks + 1 ) * sizeof( int ) );
+      dir->offset_table = (int *) malloc( ( (size_t)blocks + 1 ) * sizeof( int ) );
       if(!dir->offset_table) goto outofmemory;
       for(i = 0; i < blocks; i++) {
         int cbs;
-        if((o + 4) > source->reserved_size) { goto corrupt; }
-        cbs = read32lsb(file + o);
+        cbs = (int)read32lsb(file + o);
         o += 4;
-        dir->offset_table[i] = dataofs;
+        // every compressed block must lie inside the reserved area
+        if(cbs < 0 || dataofs + cbs > source->reserved_size) { goto corrupt; }
+        dir->offset_table[i] = (int)dataofs;
         dataofs += cbs;
       }
-      dir->offset_table[i] = dataofs;
+      dir->offset_table[i] = (int)dataofs;
     }
   }
 //success:
@@ -334,7 +346,7 @@ static int addarchive(
   memcpy(this_source->reserved_data, reserved_data, reserved_size);
   this_source->reserved_size = reserved_size;
   this_source->next = NULL;
-  this_dir = makearchivedir(fs, 0, this_source);
+  this_dir = makearchivedir(fs, 0, this_source, 0);
   if(fs->adderror) goto error;
 
   // success
@@ -375,7 +387,7 @@ static int virtual_read(struct PSF2FS *fs, struct DIR_ENTRY *entry, int offset, 
   int r;
   unsigned long destlen;
   if(offset >= entry->length) return 0;
-  if((offset + length) > entry->length) length = entry->length - offset;
+  if(length > entry->length - offset) length = entry->length - offset; // no int overflow
   while(length_read < length) {
     // get info on the current block
     int blocknum = offset / entry->block_size;
@@ -385,7 +397,7 @@ static int virtual_read(struct PSF2FS *fs, struct DIR_ENTRY *entry, int offset, 
     int block_zsize = entry->offset_table[blocknum+1] - block_zofs;
     int block_usize;
     if(block_zofs <= 0 || block_zofs >= entry->source->reserved_size) goto bounds;
-    if((block_zofs+block_zsize) > entry->source->reserved_size) goto bounds;
+    if(block_zsize < 0 || block_zsize > entry->source->reserved_size - block_zofs) goto bounds;
 
     // get the actual uncompressed size of this block
     block_usize = entry->length - (blocknum * entry->block_size);
