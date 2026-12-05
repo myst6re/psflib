@@ -124,7 +124,7 @@ static unsigned read32lsb(const uint8_t * foo) {
     ((foo[0] & 0xFF) <<  0) |
     ((foo[1] & 0xFF) <<  8) |
     ((foo[2] & 0xFF) << 16) |
-    ((foo[3] & 0xFF) << 24)
+    ((unsigned)(foo[3] & 0xFF) << 24)
   );
 }
 
@@ -341,6 +341,7 @@ static int addarchive(
   // create a source entry for this psf2
   this_source = ( struct SOURCE_FILE * ) malloc( sizeof( struct SOURCE_FILE ) );
   if(!this_source) goto outofmemory;
+  memset(this_source, 0, sizeof(struct SOURCE_FILE));
   this_source->reserved_data = ( uint8_t * ) malloc( reserved_size );
   if(!this_source->reserved_data) goto outofmemory;
   memcpy(this_source->reserved_data, reserved_data, reserved_size);
@@ -359,10 +360,11 @@ static int addarchive(
 outofmemory:
   goto error;
 error:
-  if(dir) dir_cleanup_free(dir);
-  if(source) source_cleanup_free(source);
   if(this_dir) dir_cleanup_free(this_dir);
-  if(this_source) source_cleanup_free(this_source);
+  if(this_source) {
+    if(this_source->reserved_data) free(this_source->reserved_data);
+    free(this_source);
+  }
   return -1;
 }
 
